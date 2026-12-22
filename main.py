@@ -1101,6 +1101,54 @@ def create_invoice(partner_id: int, lines: list[dict], reference: str = None) ->
     return result
 
 
+PAYMENT_STATE_LABELS = {
+    "not_paid": "Non payée",
+    "partial": "Partiellement payée",
+    "in_payment": "En cours de paiement",
+    "paid": "Payée",
+    "reversed": "Annulée par avoir",
+    "invoicing_legacy": "Ancien système",
+}
+
+
+@mcp.tool()
+def search_invoices(query: str, limit: int = 50) -> dict:
+    """Liste les factures et avoirs clients avec leur statut de paiement (lecture seule).
+
+    Recherche par nom de client, numéro de facture ou numéro de devis d'origine.
+    Les brouillons et les factures annulées sont inclus (voir « state_label »).
+    « amount_residual » est le reste dû TTC ; il n'a de sens que pour une
+    facture validée.
+
+    Args:
+        query: texte à rechercher, ex. "DAUDENET", "220530" ou "DEV-00158"
+        limit: nombre maximum de factures renvoyées, les plus récentes d'abord
+    """
+    domain = [
+        ["move_type", "in", ["out_invoice", "out_refund"]],
+        "|", "|",
+        ["partner_id.name", "ilike", query],
+        ["name", "ilike", query],
+        ["invoice_origin", "ilike", query],
+    ]
+    invoices = odoo_execute(
+        "account.move", "search_read", domain,
+        fields=["id", "name", "move_type", "partner_id", "invoice_origin",
+                "invoice_date", "invoice_date_due", "state", "payment_state",
+                "amount_untaxed", "amount_total", "amount_residual"],
+        limit=limit, order="invoice_date desc, id desc",
+    )
+    for m in invoices:
+        m["type_label"] = "Avoir" if m["move_type"] == "out_refund" else "Facture"
+        m["state_label"] = {"draft": "Brouillon", "posted": "Validée",
+                            "cancel": "Annulée"}.get(m["state"], m["state"])
+        if m["state"] == "posted":
+            m["payment_label"] = PAYMENT_STATE_LABELS.get(m["payment_state"], m["payment_state"])
+        else:
+            m["payment_label"] = None
+    return {"count": len(invoices), "truncated": len(invoices) == limit, "invoices": invoices}
+
+
 def _format_quantity(qty: float) -> str:
     """Quantité sans décimale inutile : 5.0 -> '5', 2.5 -> '2.5'."""
     return str(int(qty)) if float(qty).is_integer() else str(round(qty, 3))
