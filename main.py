@@ -684,6 +684,49 @@ def get_quote(order_id: int = None, number: str = None) -> dict:
 
 
 @mcp.tool()
+def set_quote_done(numbers: list[str], done: bool = True) -> dict:
+    """Coche (ou décoche) la case « Terminé » d'un ou plusieurs devis confirmés.
+
+    À utiliser quand l'utilisateur dit qu'un chantier est terminé. Un client peut
+    avoir plusieurs devis : vérifie avec search_quotes lesquels sont concernés.
+    Seuls les devis confirmés sont modifiés ; les autres sont signalés en erreur.
+
+    Args:
+        numbers: numéros exacts des devis, ex. ["DEV-00019", "DEV-00077"]
+        done: True pour cocher « Terminé », False pour décocher
+    """
+    field = _done_field()
+    if not field:
+        return {"error": "Case « Terminé » introuvable sur les devis Odoo."}
+
+    updated, errors = [], []
+    for number in numbers:
+        number = number.strip()
+        orders = odoo_execute(
+            "sale.order", "search_read", [["name", "=", number]],
+            fields=["id", "state"], limit=1,
+        ) if number else []
+        if not orders:
+            errors.append({"number": number, "error": "Devis introuvable."})
+            continue
+        order = orders[0]
+        if order["state"] not in ("sale", "done"):
+            label = QUOTE_STATE_LABELS.get(order["state"], order["state"])
+            errors.append({"number": number, "error": f"Devis non confirmé ({label})."})
+            continue
+        try:
+            odoo_execute("sale.order", "write", [order["id"]], {field: done})
+            record = odoo_execute(
+                "sale.order", "read", [order["id"]], fields=_summary_fields(),
+            )[0]
+        except Exception as exc:
+            errors.append({"number": number, "error": str(exc)})
+            continue
+        updated.append(_with_state_label(record))
+    return {"updated": updated, "errors": errors}
+
+
+@mcp.tool()
 def delete_quote(order_id: int) -> dict:
     """Supprime définitivement un devis. Irréversible.
 
